@@ -299,6 +299,8 @@ static void zathura_page_widget_finalize(GObject* object) {
   girara_list_free(priv->search.list);
   girara_list_free(priv->links.list);
   girara_list_free(priv->signatures.list);
+  girara_list_free(priv->selection.list);
+  girara_list_free(priv->images.list);
 
   G_OBJECT_CLASS(zathura_page_widget_parent_class)->finalize(object);
 }
