@@ -765,9 +765,13 @@ static void cut_rectangle(const zathura_rectangle_t* rect, girara_list_t* points
       const uintptr_t cy     = (uintptr_t)girara_list_nth(ys, inner_idx);
       zathura_rectangle_t* r = g_try_malloc(sizeof(zathura_rectangle_t));
 
-      *r = (zathura_rectangle_t){x, y, cx, cy};
-      y  = cy;
-      girara_list_append_unique(rectangles, cmp_rectangle, r);
+      if (r != NULL) {
+        *r = (zathura_rectangle_t){x, y, cx, cy};
+        if (girara_list_append_unique(rectangles, cmp_rectangle, r) == false) {
+          g_free(r);
+        }
+      }
+      y = cy;
     }
     x = cx;
   }
