@@ -69,7 +69,8 @@ ZATHURA_PLUGIN_API const uint8_t* zathura_document_get_hash(zathura_document_t* 
  * Returns the password of the document
  *
  * @param document The document
- * @return Returns the password of the document
+ * @return Returns the password of the document. The string is owned by the
+ * document and valid until zathura_document_free().
  */
 ZATHURA_PLUGIN_API const char* zathura_document_get_password(zathura_document_t* document);
 

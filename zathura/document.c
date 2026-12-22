@@ -32,7 +32,7 @@ struct zathura_document_s {
   char* basename;                          /**< Basename of the document */
   uint8_t hash[DOCUMENT_DIGEST_SIZE];      /**< XXH3 hash of the document */
   bool hash_computed;                      /**< Whether the hash has been computed yet */
-  const char* password;                    /**< Password of the document */
+  char* password;                          /**< Password of the document (owned) */
   unsigned int current_page_number;        /**< Current page number */
   unsigned int number_of_pages;            /**< Number of pages */
   double zoom;                             /**< Zoom value */
@@ -57,9 +57,15 @@ struct zathura_document_s {
   const zathura_plugin_t* plugin;
 
   /**
-   * Serializes lazy page parsing
+   * Serializes lazy page parsing; recursive so a plugin callback may call
+   * back into a page API of the page it is loading
    */
-  GMutex lock;
+  GRecMutex lock;
+
+  /**
+   * Protects mutable scalar state that the render thread reads
+   */
+  GMutex state_lock;
 };
 
 static bool hash_file(uint8_t* dst, const char* path) {
@@ -137,7 +143,8 @@ zathura_document_t* zathura_document_open(zathura_t* zathura, const char* path, 
     return NULL;
   }
 
-  g_mutex_init(&document->lock);
+  g_rec_mutex_init(&document->lock);
+  g_mutex_init(&document->state_lock);
 
   document->file_path = g_steal_pointer(&real_path);
   document->uri       = g_strdup(uri);
@@ -147,7 +154,7 @@ zathura_document_t* zathura_document_open(zathura_t* zathura, const char* path, 
     g_autoptr(GFile) gf = g_file_new_for_uri(document->uri);
     document->basename  = g_file_get_basename(gf);
   }
-  document->password         = password;
+  document->password         = g_strdup(password);
   document->zoom             = 1.0;
   document->plugin           = plugin;
   document->adjust_mode      = ZATHURA_ADJUST_NONE;
@@ -212,7 +219,9 @@ zathura_error_t zathura_document_free(zathura_document_t* document) {
   g_free(document->file_path);
   g_free(document->uri);
   g_free(document->basename);
-  g_mutex_clear(&document->lock);
+  g_free(document->password);
+  g_mutex_clear(&document->state_lock);
+  g_rec_mutex_clear(&document->lock);
   g_free(document);
 
   return error;
@@ -271,6 +280,7 @@ zathura_page_t* zathura_document_get_page(zathura_document_t* document, unsigned
   }
 
   g_return_val_if_fail(index < document->number_of_pages, NULL);
+  ZATHURA_ASSERT(index < document->number_of_pages);
   return document->pages[index];
 }
 
@@ -365,7 +375,10 @@ double zathura_document_get_zoom(zathura_document_t* document) {
     return 0;
   }
 
-  return document->zoom;
+  g_mutex_lock(&document->state_lock);
+  const double zoom = document->zoom;
+  g_mutex_unlock(&document->state_lock);
+  return zoom;
 }
 
 void zathura_document_set_zoom(zathura_document_t* document, double zoom) {
@@ -373,7 +386,10 @@ void zathura_document_set_zoom(zathura_document_t* document, double zoom) {
     return;
   }
 
+  ZATHURA_ASSERT(isfinite(zoom));
+  g_mutex_lock(&document->state_lock);
   document->zoom = zoom;
+  g_mutex_unlock(&document->state_lock);
 }
 
 double zathura_document_get_scale(zathura_document_t* document) {
@@ -381,14 +397,18 @@ double zathura_document_get_scale(zathura_document_t* document) {
     return 0;
   }
 
-  double ppi = document->view_ppi;
+  g_mutex_lock(&document->state_lock);
+  double ppi  = document->view_ppi;
+  double zoom = document->zoom;
+  g_mutex_unlock(&document->state_lock);
+
   if (ppi < DBL_EPSILON) {
     /* No PPI information -> use a typical value */
     ppi = 100;
   }
 
   /* scale = pixels per point, and there are 72 points in one inch */
-  return document->zoom * ppi / 72.0;
+  return zoom * ppi / 72.0;
 }
 
 unsigned int zathura_document_get_rotation(zathura_document_t* document) {
@@ -396,7 +416,10 @@ unsigned int zathura_document_get_rotation(zathura_document_t* document) {
     return 0;
   }
 
-  return document->rotate;
+  g_mutex_lock(&document->state_lock);
+  const unsigned int rotate = document->rotate;
+  g_mutex_unlock(&document->state_lock);
+  return rotate;
 }
 
 void zathura_document_set_rotation(zathura_document_t* document, unsigned int rotation) {
@@ -405,15 +428,20 @@ void zathura_document_set_rotation(zathura_document_t* document, unsigned int ro
   }
 
   rotation = rotation % 360;
+  unsigned int rotate;
   if (rotation == 0 || rotation > 270) {
-    document->rotate = 0;
+    rotate = 0;
   } else if (rotation <= 90) {
-    document->rotate = 90;
+    rotate = 90;
   } else if (rotation <= 180) {
-    document->rotate = 180;
+    rotate = 180;
   } else {
-    document->rotate = 270;
+    rotate = 270;
   }
+
+  g_mutex_lock(&document->state_lock);
+  document->rotate = rotate;
+  g_mutex_unlock(&document->state_lock);
 }
 
 zathura_adjust_mode_t zathura_document_get_adjust_mode(zathura_document_t* document) {
@@ -452,47 +480,62 @@ void zathura_document_set_viewport_width(zathura_document_t* document, unsigned 
   if (document == NULL) {
     return;
   }
+  g_mutex_lock(&document->state_lock);
   document->view_width = width;
+  g_mutex_unlock(&document->state_lock);
 }
 
 void zathura_document_set_viewport_height(zathura_document_t* document, unsigned int height) {
   if (document == NULL) {
     return;
   }
+  g_mutex_lock(&document->state_lock);
   document->view_height = height;
+  g_mutex_unlock(&document->state_lock);
 }
 
 void zathura_document_set_viewport_ppi(zathura_document_t* document, double ppi) {
   if (document == NULL) {
     return;
   }
+  ZATHURA_ASSERT(isfinite(ppi));
+  g_mutex_lock(&document->state_lock);
   document->view_ppi = ppi;
+  g_mutex_unlock(&document->state_lock);
 }
 
 void zathura_document_get_viewport_size(zathura_document_t* document, unsigned int* height, unsigned int* width) {
   g_return_if_fail(document != NULL && height != NULL && width != NULL);
+  g_mutex_lock(&document->state_lock);
   *height = document->view_height;
   *width  = document->view_width;
+  g_mutex_unlock(&document->state_lock);
 }
 
 double zathura_document_get_viewport_ppi(zathura_document_t* document) {
   if (document == NULL) {
     return 0.0;
   }
-  return document->view_ppi;
+  g_mutex_lock(&document->state_lock);
+  const double ppi = document->view_ppi;
+  g_mutex_unlock(&document->state_lock);
+  return ppi;
 }
 
 void zathura_document_set_device_factors(zathura_document_t* document, double x_factor, double y_factor) {
   if (document == NULL) {
     return;
   }
+  ZATHURA_ASSERT(isfinite(x_factor) && isfinite(y_factor));
   if (fabs(x_factor) < DBL_EPSILON || fabs(y_factor) < DBL_EPSILON) {
     girara_debug("Ignoring new device factors %0.2f and %0.2f: too small", x_factor, y_factor);
     return;
   }
 
+  g_mutex_lock(&document->state_lock);
   document->device_factors.x = x_factor;
   document->device_factors.y = y_factor;
+  g_mutex_unlock(&document->state_lock);
 }
 
 zathura_device_factors_t zathura_document_get_device_factors(zathura_document_t* document) {
@@ -501,7 +544,10 @@ zathura_device_factors_t zathura_document_get_device_factors(zathura_document_t*
     return (zathura_device_factors_t){1.0, 1.0};
   }
 
-  return document->device_factors;
+  g_mutex_lock(&document->state_lock);
+  const zathura_device_factors_t device_factors = document->device_factors;
+  g_mutex_unlock(&document->state_lock);
+  return device_factors;
 }
 
 zathura_error_t zathura_document_save_as(zathura_document_t* document, const char* path) {
@@ -590,11 +636,11 @@ const zathura_plugin_t* zathura_document_get_plugin(zathura_document_t* document
 void zathura_document_lock(zathura_document_t* document) {
   g_return_if_fail(document != NULL);
 
-  g_mutex_lock(&document->lock);
+  g_rec_mutex_lock(&document->lock);
 }
 
 void zathura_document_unlock(zathura_document_t* document) {
   g_return_if_fail(document != NULL);
 
-  g_mutex_unlock(&document->lock);
+  g_rec_mutex_unlock(&document->lock);
 }
