@@ -175,3 +175,26 @@ if weston.found()
     )
   endif
 endif
+
+# test-only stub document plugin, loaded via ZATHURA_PLUGINS_PATH
+stub_plugin = shared_module('zathura-test-stub', files('stub-plugin.c'),
+  dependencies: build_dependencies,
+  include_directories: include_directories,
+  c_args: defines + flags
+)
+
+plugin_boundary = executable('test_plugin_boundary', files('test_plugin_boundary.c'),
+  dependencies: build_dependencies + test_dependencies,
+  include_directories: include_directories,
+  c_args: defines + flags,
+  # export plugin-api symbols so the stub document plugin can be dlopen'ed
+  export_dynamic: true
+)
+test('plugin-boundary', plugin_boundary,
+  timeout: 60*60,
+  protocol: 'tap',
+  depends: stub_plugin,
+  env: env + [
+    'ZATHURA_TEST_STUB_PLUGIN_DIR=@0@'.format(meson.current_build_dir())
+  ]
+)

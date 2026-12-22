@@ -819,11 +819,19 @@ unsigned int search_page_index(unsigned int num_pages, unsigned int start, int s
     return 0;
   }
 
-  /* keep intermediates small and non-negative: reduce first, then apply a double modulo that
-   * also works for negative values */
-  const int n    = (int)num_pages;
-  const int page = (int)(start % num_pages) + step * (int)(i % num_pages);
-  return (unsigned int)(((page % n) + n) % n);
+  /* compute (start + step * i) mod num_pages with unsigned 64-bit modular arithmetic: the
+   * intermediate step * i can exceed both int and the signed range of the page count */
+  const guint64 n      = num_pages;
+  const guint64 base   = start % n;
+  const guint64 stride = i % n;
+  guint64 offset;
+  if (step >= 0) {
+    offset = ((guint64)step * stride) % n;
+  } else {
+    offset = n - (((guint64)(-(gint64)step) * stride) % n);
+  }
+
+  return (unsigned int)((base + offset) % n);
 }
 
 bool search_results_stale(const char* last_pattern, const char* input) {

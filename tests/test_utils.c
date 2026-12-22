@@ -319,7 +319,10 @@ static ZathuraIndexElementObject* make_index_element(const char* title, GListSto
 }
 
 static void index_store_append(GListStore* store, const char* title, GListStore* children) {
-  g_list_store_append(store, make_index_element(title, children));
+  ZathuraIndexElementObject* item = make_index_element(title, children);
+  g_list_store_append(store, item);
+  /* the store holds the only reference; the object owns its title and children */
+  g_object_unref(item);
 }
 
 static void free_index_tree(GListModel* model) {
@@ -328,9 +331,11 @@ static void free_index_tree(GListModel* model) {
     ZathuraIndexElementObject* obj = g_list_model_get_item(model, i);
     if (obj != NULL) {
       if (obj->children != NULL) {
-        free_index_tree(G_LIST_MODEL(obj->children));
+        /* take over the parent's reference so dispose does not double-unref it */
+        GListStore* children = g_object_ref(obj->children);
+        g_clear_object(&obj->children);
+        free_index_tree(G_LIST_MODEL(children));
       }
-      g_free(obj->title);
       g_object_unref(obj);
     }
   }
