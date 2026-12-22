@@ -161,6 +161,10 @@ ZathuraDbus* zathura_dbus_new(zathura_t* zathura) {
 }
 
 const char* zathura_dbus_get_name(zathura_t* zathura) {
+  if (zathura == NULL || zathura->dbus == NULL) {
+    return NULL;
+  }
+
   ZathuraDbusPrivate* priv = zathura_dbus_get_instance_private(zathura->dbus);
 
   return priv->bus_name;
