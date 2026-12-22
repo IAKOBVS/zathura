@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include "zathura.h"
 #include "plugin.h"
@@ -226,7 +227,10 @@ static GStrv build_argv_for_child(int idx, char** argv, int argc, char** orig_ar
 static void start_process_group(void* GIRARA_UNUSED(data)) {
   if (setsid() == -1) {
     girara_error("Could not start new process group: %s", strerror(errno));
-    exit(-1);
+    /* this runs in the forked child between fork() and exec(): only
+     * async-signal-safe functions are allowed, so do not run exit() handlers
+     * or flush the parent's stdio buffers */
+    _exit(-1);
   }
 }
 
