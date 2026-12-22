@@ -3,6 +3,7 @@
 #include "page.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <girara-gtk/session.h>
 #include <girara/utils.h>
 #include <glib/gi18n.h>
@@ -17,13 +18,14 @@ struct zathura_page_s {
   zathura_document_t* document; /**< Parent document */
   void* data;                   /**< Custom data */
   char* label;                  /**< Page label */
-  double height;                /**< Page height */
-  double width;                 /**< Page width */
-  double zoom;                  /**< Page zoom */
+  _Atomic double height;        /**< Page height */
+  _Atomic double width;         /**< Page width */
+  _Atomic double zoom;          /**< Page zoom */
   unsigned int index;           /**< Page number */
   bool visible;                 /**< Page is visible */
   bool label_is_number;         /**< Page label is the same as the page number */
-  gint loaded;                  /**< Page has been parsed by the plugin, atomic */
+  gint loaded;                  /**< 0 unparsed, 1 parsing, 2 parsed; atomic */
+  gpointer loading_thread;      /**< Thread parsing the page while loaded == 1; atomic */
 };
 
 zathura_page_t* zathura_page_new(zathura_document_t* document, unsigned int index, zathura_error_t* error) {
@@ -43,8 +45,8 @@ zathura_page_t* zathura_page_new(zathura_document_t* document, unsigned int inde
   page->visible         = false;
   page->document        = document;
   page->label_is_number = false;
-  page->zoom            = 1.0;
   page->loaded          = 0;
+  atomic_store_explicit(&page->zoom, 1.0, memory_order_relaxed);
 
   /* the page is parsed later when it is used, not here */
   return g_steal_pointer(&page);
@@ -56,26 +58,52 @@ bool zathura_page_load(zathura_page_t* page, zathura_error_t* error) {
     return false;
   }
 
-  if (g_atomic_int_get(&page->loaded) == 1) {
+  if (g_atomic_int_get(&page->loaded) == 2) {
     return true;
   }
 
   zathura_document_lock(page->document);
 
   /* another thread may have parsed the page while waiting for the lock */
-  if (g_atomic_int_get(&page->loaded) == 1) {
+  if (g_atomic_int_get(&page->loaded) == 2) {
     zathura_document_unlock(page->document);
     return true;
   }
 
+  /* The document lock is recursive: only the thread already parsing this
+   * page can observe the loading state here. Do not re-enter the plugin. */
+  if (g_atomic_int_get(&page->loaded) == 1) {
+    const bool reentrant = g_atomic_pointer_get(&page->loading_thread) == g_thread_self();
+    const bool ok        = reentrant && page->data != NULL;
+    zathura_document_unlock(page->document);
+    return ok;
+  }
+
+  /* publish the owner before the loading state so a reentrant call can
+   * identify itself as the parser */
+  g_atomic_pointer_set(&page->loading_thread, g_thread_self());
+  g_atomic_int_set(&page->loaded, 1);
+
   /* init plugin */
   const zathura_plugin_t* plugin              = zathura_document_get_plugin(page->document);
   const zathura_plugin_functions_t* functions = zathura_plugin_get_functions(plugin);
+  ZATHURA_ASSERT(functions != NULL);
+  ZATHURA_ASSERT(functions->page_init != NULL);
 
   zathura_error_t ret = functions->page_init(page);
+  /* a plugin that hands out page data must also provide a way to release it */
+  ZATHURA_ASSERT(page->data == NULL || functions->page_clear != NULL);
   if (ret != ZATHURA_ERROR_OK) {
     girara_error("Failed to initialize page %u: %d", page->index + 1, ret);
     zathura_check_set_error(error, ret);
+    /* a failed init may still have stored plugin data; release it so a retry
+     * does not leak it (mirrors the label-failure path below) */
+    if (page->data != NULL) {
+      functions->page_clear(page, page->data);
+      page->data = NULL;
+    }
+    g_atomic_int_set(&page->loaded, 0);
+    g_atomic_pointer_set(&page->loading_thread, NULL);
     zathura_document_unlock(page->document);
     return false;
   }
@@ -91,6 +119,8 @@ bool zathura_page_load(zathura_page_t* page, zathura_error_t* error) {
       functions->page_clear(page, page->data);
       page->data = NULL;
       g_clear_pointer(&page->label, g_free);
+      g_atomic_int_set(&page->loaded, 0);
+      g_atomic_pointer_set(&page->loading_thread, NULL);
       zathura_document_unlock(page->document);
       return false;
     }
@@ -102,13 +132,19 @@ bool zathura_page_load(zathura_page_t* page, zathura_error_t* error) {
     }
   }
 
-  g_atomic_int_set(&page->loaded, 1);
+  g_atomic_int_set(&page->loaded, 2);
+  g_atomic_pointer_set(&page->loading_thread, NULL);
   zathura_document_unlock(page->document);
   return true;
 }
 
 bool zathura_page_is_loaded(zathura_page_t* page) {
-  return page != NULL && g_atomic_int_get(&page->loaded) == 1;
+  return page != NULL && g_atomic_int_get(&page->loaded) == 2;
+}
+
+bool zathura_page_is_loading(zathura_page_t* page) {
+  return page != NULL && g_atomic_int_get(&page->loaded) == 1 &&
+         g_atomic_pointer_get(&page->loading_thread) == g_thread_self();
 }
 
 zathura_error_t zathura_page_free(zathura_page_t* page) {
@@ -123,10 +159,12 @@ zathura_error_t zathura_page_free(zathura_page_t* page) {
 
   const zathura_plugin_t* plugin              = zathura_document_get_plugin(page->document);
   const zathura_plugin_functions_t* functions = zathura_plugin_get_functions(plugin);
+  ZATHURA_ASSERT(page->data == NULL || functions->page_clear != NULL);
 
   /* the plugin only has data to clear when the page has been parsed */
+  ZATHURA_ASSERT(g_atomic_int_get(&page->loaded) != 1);
   zathura_error_t error = ZATHURA_ERROR_OK;
-  if (g_atomic_int_get(&page->loaded) == 1) {
+  if (g_atomic_int_get(&page->loaded) == 2) {
     error = functions->page_clear(page, page->data);
   }
 
@@ -159,7 +197,7 @@ double zathura_page_get_width(zathura_page_t* page) {
 
   zathura_page_load(page, NULL);
 
-  return page->width;
+  return atomic_load_explicit(&page->width, memory_order_relaxed);
 }
 
 void zathura_page_set_width(zathura_page_t* page, double width) {
@@ -172,7 +210,7 @@ void zathura_page_set_width(zathura_page_t* page, double width) {
     return;
   }
 
-  page->width = width;
+  atomic_store_explicit(&page->width, width, memory_order_relaxed);
 }
 
 double zathura_page_get_height(zathura_page_t* page) {
@@ -182,7 +220,7 @@ double zathura_page_get_height(zathura_page_t* page) {
 
   zathura_page_load(page, NULL);
 
-  return page->height;
+  return atomic_load_explicit(&page->height, memory_order_relaxed);
 }
 
 void zathura_page_set_height(zathura_page_t* page, double height) {
@@ -195,7 +233,7 @@ void zathura_page_set_height(zathura_page_t* page, double height) {
     return;
   }
 
-  page->height = height;
+  atomic_store_explicit(&page->height, height, memory_order_relaxed);
 }
 
 double zathura_page_get_zoom(zathura_page_t* page) {
@@ -203,7 +241,7 @@ double zathura_page_get_zoom(zathura_page_t* page) {
     return -1;
   }
 
-  return page->zoom;
+  return atomic_load_explicit(&page->zoom, memory_order_relaxed);
 }
 
 void zathura_page_set_zoom(zathura_page_t* page, double zoom) {
@@ -211,7 +249,8 @@ void zathura_page_set_zoom(zathura_page_t* page, double zoom) {
     return;
   }
 
-  page->zoom = zoom;
+  ZATHURA_ASSERT(isfinite(zoom));
+  atomic_store_explicit(&page->zoom, zoom, memory_order_relaxed);
 }
 
 bool zathura_page_get_visibility(zathura_page_t* page) {
@@ -262,6 +301,7 @@ girara_list_t* zathura_page_search_text(zathura_page_t* page, const char* text, 
   if (zathura_page_load(page, error) == false) {
     return NULL;
   }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   return functions->page_search_text(page, page->data, text, error);
 }
@@ -282,6 +322,7 @@ girara_list_t* zathura_page_links_get(zathura_page_t* page, zathura_error_t* err
   if (zathura_page_load(page, error) == false) {
     return NULL;
   }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   return functions->page_links_get(page, page->data, error);
 }
@@ -302,6 +343,11 @@ girara_list_t* zathura_page_form_fields_get(zathura_page_t* page, zathura_error_
     zathura_check_set_error(error, ZATHURA_ERROR_NOT_IMPLEMENTED);
     return NULL;
   }
+
+  if (zathura_page_load(page, error) == false) {
+    return NULL;
+  }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   return functions->page_form_fields_get(page, page->data, error);
 }
@@ -326,6 +372,7 @@ girara_list_t* zathura_page_images_get(zathura_page_t* page, zathura_error_t* er
   if (zathura_page_load(page, error) == false) {
     return NULL;
   }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   return functions->page_images_get(page, page->data, error);
 }
@@ -342,6 +389,11 @@ cairo_surface_t* zathura_page_image_get_cairo(zathura_page_t* page, zathura_imag
     zathura_check_set_error(error, ZATHURA_ERROR_NOT_IMPLEMENTED);
     return NULL;
   }
+
+  if (zathura_page_load(page, error) == false) {
+    return NULL;
+  }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   return functions->page_image_get_cairo(page, page->data, image, error);
 }
@@ -362,6 +414,7 @@ char* zathura_page_get_text(zathura_page_t* page, zathura_rectangle_t rectangle,
   if (zathura_page_load(page, error) == false) {
     return NULL;
   }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   return functions->page_get_text(page, page->data, rectangle, error);
 }
@@ -382,6 +435,7 @@ girara_list_t* zathura_page_get_selection(zathura_page_t* page, zathura_rectangl
   if (zathura_page_load(page, error) == false) {
     return NULL;
   }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   return functions->page_get_selection(page, page->data, rectangle, error);
 }
@@ -395,6 +449,7 @@ zathura_error_t zathura_page_render(zathura_page_t* page, cairo_t* cairo, bool p
   if (zathura_page_load(page, &error) == false) {
     return error;
   }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   const zathura_plugin_t* plugin              = zathura_document_get_plugin(page->document);
   const zathura_plugin_functions_t* functions = zathura_plugin_get_functions(plugin);
@@ -411,6 +466,7 @@ const char* zathura_page_get_label(zathura_page_t* page, zathura_error_t* error)
   if (zathura_page_load(page, error) == false) {
     return NULL;
   }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   return page->label;
 }
@@ -440,6 +496,7 @@ girara_list_t* zathura_page_get_signatures(zathura_page_t* page, zathura_error_t
   if (zathura_page_load(page, error) == false) {
     return NULL;
   }
+  ZATHURA_ASSERT(zathura_page_is_loaded(page) || zathura_page_is_loading(page));
 
   g_autoptr(girara_list_t) ret = functions->page_get_signatures(page, page->data, &e);
   if (e != ZATHURA_ERROR_OK) {

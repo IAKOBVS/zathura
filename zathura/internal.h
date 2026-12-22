@@ -29,7 +29,8 @@ struct zathura_document_information_entry_s {
  */
 const zathura_plugin_t* zathura_document_get_plugin(zathura_document_t* document);
 
-/* Locks/unlocks the document while a page is parsed on first use. */
+/* Locks/unlocks the document while a page is parsed on first use. The lock is
+ * recursive: a plugin callback may call page APIs of the page it is loading. */
 void zathura_document_lock(zathura_document_t* document);
 void zathura_document_unlock(zathura_document_t* document);
 
@@ -38,5 +39,9 @@ bool zathura_page_load(zathura_page_t* page, zathura_error_t* error);
 
 /* Returns true once the page has been parsed by its plugin. */
 bool zathura_page_is_loaded(zathura_page_t* page);
+
+/* Returns true while the calling thread is parsing the page. Used instead of
+ * is_loaded by the reentrant page APIs the parser may call. */
+bool zathura_page_is_loading(zathura_page_t* page);
 
 #endif // INTERNAL_H

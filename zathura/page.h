@@ -236,7 +236,8 @@ ZATHURA_PLUGIN_API zathura_error_t zathura_page_render(zathura_page_t* page, cai
 
 /**
  * Get page label. Note that the page label might not exist, in this case NULL
- * is returned.
+ * is returned. If called re-entrantly from the plugin while the page is still
+ * being loaded, the label may not be available yet and NULL is returned.
  *
  * @param page Page
  * @param error Set to an error value (see \ref zathura_error_t) if an error
