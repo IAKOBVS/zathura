@@ -86,6 +86,11 @@ bool zathura_page_load(zathura_page_t* page, zathura_error_t* error) {
     if (ret != ZATHURA_ERROR_OK) {
       girara_info("Failed to get label of page %u: %d", page->index + 1, ret);
       zathura_check_set_error(error, ret);
+      /* page_init succeeded, so the plugin data must be released; reset the
+       * page so that a later load initializes it again */
+      functions->page_clear(page, page->data);
+      page->data = NULL;
+      g_clear_pointer(&page->label, g_free);
       zathura_document_unlock(page->document);
       return false;
     }
