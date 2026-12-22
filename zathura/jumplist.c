@@ -141,6 +141,11 @@ bool zathura_jumplist_load(zathura_t* zathura, const char* file) {
     return false;
   }
 
+  /* the current iterator points into the old list: free it before the list */
+  if (zathura->jumplist.cur != NULL) {
+    girara_list_iterator_free(zathura->jumplist.cur);
+    zathura->jumplist.cur = NULL;
+  }
   girara_list_free(zathura->jumplist.list);
   zathura->jumplist.list = list;
   zathura->jumplist.size = girara_list_size(zathura->jumplist.list);
