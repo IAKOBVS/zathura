@@ -9,6 +9,7 @@ zathura: GTK4/girara document viewer in C23 (meson + ninja). Document format sup
 - All tests: `meson test -C build`. Single test: `meson test -C build <name>` where `<name>` ∈ {document, types, utils, xvfb_session, xvfb_config, xvfb_setting, weston_session, ...}.
 - Only `document`, `types`, `utils` run headless. `session`/`config`/`setting` tests require `xvfb-run` or `weston`, detected at `meson setup` time — if neither was installed then, those test binaries aren't even built. Sandbox test additionally needs weston + seccomp/landlock.
 - CI also compiles a second build with `-Dsynctex=disabled -Dseccomp=disabled -Dlandlock=disabled`; keep code compilable without optional features (`#ifdef WITH_SYNCTEX/WITH_SANDBOX/WITH_SECCOMP/WITH_LANDLOCK`).
+- Coverage (gcov/gcovr): `./scripts/coverage.sh` sets up `build-coverage` with `-Db_coverage=true`, runs the tests and prints line/branch coverage. `-t` prints the per-file report, `-h` writes an HTML report to `build-coverage/coverage/`.
 
 ## Gotchas
 
