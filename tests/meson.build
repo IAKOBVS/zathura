@@ -2,6 +2,8 @@
 env = [
   'G_TEST_SRCDIR=@0@'.format(meson.current_source_dir()),
   'G_TEST_BUILDDIR=@0@'.format(meson.current_build_dir()),
+  # the zathura executable, for tests that run it as a subprocess
+  'ZATHURA_TEST_BINARY=@0@'.format(zathura.full_path()),
   # unexpected GLib criticals are bugs: make them fail the tests
   'G_DEBUG=fatal-criticals',
 ]
@@ -40,6 +42,28 @@ utils = executable('test_utils', files('test_utils.c'),
   c_args: defines + flags
 )
 test('utils', utils,
+  timeout: 60*60,
+  protocol: 'tap',
+  env: env
+)
+
+core = executable('test_core', files('test_core.c'),
+  dependencies: build_dependencies + test_dependencies,
+  include_directories: include_directories,
+  c_args: defines + flags
+)
+test('core', core,
+  timeout: 60*60,
+  protocol: 'tap',
+  env: env
+)
+
+database = executable('test_database', files('test_database.c'),
+  dependencies: build_dependencies + test_dependencies,
+  include_directories: include_directories,
+  c_args: defines + flags
+)
+test('database', database,
   timeout: 60*60,
   protocol: 'tap',
   env: env
@@ -118,6 +142,7 @@ if xvfb.found()
     ]
   )
 endif
+
 
 # Weston-headless test for Wayland environments
 if weston.found()

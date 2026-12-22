@@ -85,6 +85,51 @@ static void test_config_parse(void) {
   girara_session_destroy(session);
 }
 
+static void test_config_includes_and_errors(void) {
+  setup_logger();
+
+  girara_session_t* session = girara_session_create();
+  g_assert_nonnull(session);
+  g_assert_true(girara_setting_add(session, "test1", "default-string", STRING, false, NULL, NULL, NULL));
+
+  g_autofree char* dir = g_dir_make_tmp("zathura-config-XXXXXX", NULL);
+  g_assert_nonnull(dir);
+  g_autofree char* included = g_build_filename(dir, "included", NULL);
+  g_autofree char* main_cfg = g_build_filename(dir, "zathurarc", NULL);
+  g_autofree char* bad_cfg  = g_build_filename(dir, "bad", NULL);
+
+  g_assert_true(g_file_set_contents(included, "set test1 from-include\n", -1, NULL));
+  g_assert_true(g_file_set_contents(main_cfg,
+                                    "# a comment\n"
+                                    "\n"
+                                    "   \n"
+                                    "set test1 first\n"
+                                    "include included\n"
+                                    "include /nonexistent-config\n"
+                                    "include\n"
+                                    "unknown-handle value\n",
+                                    -1, NULL));
+  g_assert_true(girara_config_parse(session, main_cfg));
+  char* ptr = NULL;
+  g_assert_true(girara_setting_get(session, "test1", &ptr));
+  g_assert_cmpstr(ptr, ==, "from-include");
+  g_free(ptr);
+
+  /* a self-include is refused */
+  g_assert_true(g_file_set_contents(main_cfg, "include zathurarc\n", -1, NULL));
+  g_assert_true(girara_config_parse(session, main_cfg));
+
+  /* unparsable lines abort parsing */
+  g_assert_true(g_file_set_contents(bad_cfg, "set \"unclosed\n", -1, NULL));
+  g_assert_false(girara_config_parse(session, bad_cfg));
+
+  /* missing files and directories fail */
+  g_assert_false(girara_config_parse(session, "/nonexistent-file"));
+  g_assert_false(girara_config_parse(session, dir));
+
+  girara_session_destroy(session);
+}
+
 int main(int argc, char* argv[]) {
   setup_logger();
 
@@ -92,5 +137,6 @@ int main(int argc, char* argv[]) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/config/parse", test_config_parse);
   g_test_add_func("/config/parse_modifier_keys", test_config_parse_modifier_keys);
+  g_test_add_func("/config/includes_and_errors", test_config_includes_and_errors);
   return g_test_run();
 }

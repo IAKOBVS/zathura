@@ -19,6 +19,7 @@
  *   ZATHURA_TEST_STUB_DOCUMENT_ATTACHMENT_SAVE=1  document_attachment_save writes a fixture file
  *   ZATHURA_TEST_STUB_PAGE_FORMS=1         page_form_fields_get returns one field
  *   ZATHURA_TEST_STUB_PAGE_INIT=fail       page_init returns an error
+ *   ZATHURA_TEST_STUB_PAGE_INIT=leak       page_init stores data, then fails
  *   ZATHURA_TEST_STUB_PAGE_LABEL=fail      page_get_label returns an error
  *   ZATHURA_TEST_STUB_PAGE_LINKS=1         page_links_get returns one link
  *   ZATHURA_TEST_STUB_PAGE_TEXT=1          page_get_text/page_search_text work
@@ -27,6 +28,8 @@
  *   ZATHURA_TEST_STUB_PAGE_SELECTION=1     page_get_selection returns a list
  *   ZATHURA_TEST_STUB_PAGE_SIGNATURES=1    page_get_signatures returns a list
  *   ZATHURA_TEST_STUB_PAGE_RENDER=1        page_render_cairo draws a red square
+ *   ZATHURA_TEST_STUB_PAGE_REENTER=width|label|hold  re-enter a page getter from page_init/page_get_label
+ *   ZATHURA_TEST_STUB_PAGE_INIT_HOLD=prefix  page_init writes <prefix>.entered and waits for <prefix>.go
  *
  * Optional page/document functions that are not implemented return
  * ZATHURA_ERROR_NOT_IMPLEMENTED (or are NULL) so tests can exercise those
@@ -176,9 +179,38 @@ static zathura_error_t stub_page_init(zathura_page_t* page) {
     return ZATHURA_ERROR_UNKNOWN;
   }
 
+  if (env_equals("ZATHURA_TEST_STUB_PAGE_INIT", "leak")) {
+    /* store plugin data and then fail, so the caller must release it */
+    zathura_page_set_data(page, GUINT_TO_POINTER(0xbeef));
+    return ZATHURA_ERROR_UNKNOWN;
+  }
+
   zathura_page_set_data(page, GUINT_TO_POINTER(zathura_page_get_index(page) + 1));
   zathura_page_set_width(page, 100.0);
   zathura_page_set_height(page, 200.0);
+  if (env_equals("ZATHURA_TEST_STUB_PAGE_REENTER", "width")) {
+    zathura_page_get_width(page);
+    zathura_page_get_label(page, NULL);
+  }
+  if (env_equals("ZATHURA_TEST_STUB_PAGE_REENTER", "hold")) {
+    /* the page is still being parsed here: the getter must not deadlock */
+    zathura_page_get_width(page);
+  }
+
+  /* let the test observe the in-flight parse and release it */
+  const char* hold = g_getenv("ZATHURA_TEST_STUB_PAGE_INIT_HOLD");
+  if (hold != NULL) {
+    g_autofree char* entered = g_strconcat(hold, ".entered", NULL);
+    g_autofree char* go      = g_strconcat(hold, ".go", NULL);
+    if (g_file_set_contents(entered, "1", -1, NULL)) {
+      for (unsigned int i = 0; i < 10000; i++) {
+        if (g_file_test(go, G_FILE_TEST_EXISTS)) {
+          break;
+        }
+        g_usleep(1000);
+      }
+    }
+  }
   return ZATHURA_ERROR_OK;
 }
 
@@ -189,6 +221,10 @@ static zathura_error_t stub_page_clear(zathura_page_t* UNUSED(page), void* UNUSE
 static zathura_error_t stub_page_get_label(zathura_page_t* page, void* UNUSED(data), char** label) {
   if (env_equals("ZATHURA_TEST_STUB_PAGE_LABEL", "fail")) {
     return ZATHURA_ERROR_UNKNOWN;
+  }
+
+  if (env_equals("ZATHURA_TEST_STUB_PAGE_REENTER", "label")) {
+    zathura_page_get_height(page);
   }
 
   if (label != NULL) {
