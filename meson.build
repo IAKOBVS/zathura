@@ -70,6 +70,11 @@ if get_option('manpages').allowed()
   defines += '-DWITH_MANPAGES'
 endif
 
+debug_asserts = get_option('debug-asserts')
+if debug_asserts.allowed() and (debug_asserts.enabled() or get_option('buildtype') == 'debug')
+  defines += '-DENABLE_ASSERTS'
+endif
+
 # compile flags
 flags = [
   '-Werror=implicit-function-declaration',

@@ -38,3 +38,8 @@ option('convert-icon',
   value: 'auto',
   description: 'convert icon to PNG'
 )
+option('debug-asserts',
+  type: 'feature',
+  value: 'auto',
+  description: 'enable ZATHURA_ASSERT debug assertions (auto: on for debug builds)'
+)
