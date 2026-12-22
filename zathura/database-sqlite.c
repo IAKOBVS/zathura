@@ -158,7 +158,7 @@ static bool check_column_type(sqlite3* session, const char* table, const char* c
   return true;
 }
 
-static void sqlite_db_check_layout(sqlite3* session, const int database_version, const bool new_db) {
+static bool sqlite_db_check_layout(sqlite3* session, const int database_version, const bool new_db) {
   /* create bookmarks table */
   static const char SQL_BOOKMARK_INIT[] = "CREATE TABLE IF NOT EXISTS bookmarks ("
                                           "file TEXT,"
@@ -239,20 +239,19 @@ static void sqlite_db_check_layout(sqlite3* session, const int database_version,
   for (size_t s = 0; s < LENGTH(ALL_INIT); ++s) {
     if (sqlite3_exec(session, ALL_INIT[s], NULL, 0, NULL) != SQLITE_OK) {
       girara_error("Failed to initialize database");
-      sqlite3_close(session);
-      return;
+      return false;
     }
   }
   if (new_db == true) {
     /* set version if initializing a new database */
     sqlite3_exec(session, "PRAGMA user_version = " G_STRINGIFY(DATABASE_VERSION) ";", NULL, 0, NULL);
-    return;
+    return true;
   }
 
 #ifndef SQLITE_OMIT_COMPILEOPTION_DIAGS
   if (sqlite3_compileoption_used("SQLITE_OMIT_ALTERTABLE") == 1) {
     girara_error("sqlite3 built without support for ALTER, cannot update database");
-    return;
+    return true;
   }
 #endif
 
@@ -355,6 +354,8 @@ static void sqlite_db_check_layout(sqlite3* session, const int database_version,
   if (all_updates_ok == true) {
     sqlite3_exec(session, "PRAGMA user_version = " G_STRINGIFY(DATABASE_VERSION) ";", NULL, 0, NULL);
   }
+
+  return true;
 }
 
 static void sqlite_db_init(ZathuraSQLDatabase* db, const char* path) {
@@ -364,6 +365,9 @@ static void sqlite_db_init(ZathuraSQLDatabase* db, const char* path) {
   sqlite3* session     = NULL;
   if (sqlite3_open(path, &session) != SQLITE_OK) {
     girara_error("Could not open database: %s\n", path);
+    if (session != NULL) {
+      sqlite3_close(session);
+    }
     return;
   }
 
@@ -380,7 +384,10 @@ static void sqlite_db_init(ZathuraSQLDatabase* db, const char* path) {
   girara_debug("database version: %d (current: %d)", database_version, DATABASE_VERSION);
   if (database_version < DATABASE_VERSION) {
     girara_debug("old database table layout detected; updating ...");
-    sqlite_db_check_layout(session, database_version, !db_exists);
+    if (sqlite_db_check_layout(session, database_version, !db_exists) == false) {
+      sqlite3_close(session);
+      return;
+    }
   }
 
   priv->session = session;
