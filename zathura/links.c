@@ -186,6 +186,13 @@ static void link_remote(zathura_t* zathura, const char* file) {
     return;
   }
 
+  /* arguments are only set by the CLI entry point; library and test users
+   * have none, so there is nothing to execute */
+  if (zathura->global.arguments == NULL || *zathura->global.arguments == NULL) {
+    girara_error("No command available to open remote link: %s", file);
+    return;
+  }
+
   const char* path     = zathura_document_get_path(zathura_get_document(zathura));
   g_autofree char* dir = g_path_get_dirname(path);
   g_autofree char* uri = g_build_filename(file, NULL);
