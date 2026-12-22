@@ -303,6 +303,12 @@ void zathura_document_set_number_of_pages(zathura_document_t* document, unsigned
     return;
   }
 
+  /* the page array is allocated once from this value when the document is opened */
+  if (document->pages != NULL) {
+    girara_warning("Number of pages cannot be changed after the pages have been allocated");
+    return;
+  }
+
   document->number_of_pages = number_of_pages;
 }
 
