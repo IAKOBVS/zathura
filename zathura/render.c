@@ -17,6 +17,15 @@
 #include "utils.h"
 #include "internal.h"
 
+typedef struct {
+  GdkRGBA light;
+  GdkRGBA dark;
+  bool enabled;
+  bool hue;
+  bool reverse_video;
+  bool adjust_lightness;
+} recolor_settings_t;
+
 /* private data for ZathuraRenderer */
 typedef struct private_s {
   GThreadPool* pool;       /**< Pool of threads */
@@ -33,16 +42,10 @@ typedef struct private_s {
   } page_cache;
 
   /**
-   * Recolor information
+   * Recolor information, guarded by recolor_mutex
    */
-  struct {
-    GdkRGBA light;
-    GdkRGBA dark;
-    bool enabled;
-    bool hue;
-    bool reverse_video;
-    bool adjust_lightness;
-  } recolor;
+  recolor_settings_t recolor;
+  GMutex recolor_mutex;
 
   atomic_bool about_to_close; /**< Render thread is to be freed */
 } ZathuraRendererPrivate;
@@ -51,10 +54,10 @@ typedef struct private_s {
 typedef struct request_private_s {
   ZathuraRenderer* renderer;
   zathura_page_t* page;
-  gint64 last_view_time;
+  atomic_int_least64_t last_view_time;
   girara_list_t* active_jobs;
   GMutex jobs_mutex;
-  bool render_plain;
+  atomic_bool render_plain;
 } ZathuraRenderRequestPrivate;
 
 /* define the two types */
@@ -95,6 +98,7 @@ static void zathura_renderer_init(ZathuraRenderer* renderer) {
   priv->about_to_close         = false;
   g_thread_pool_set_sort_function(priv->pool, render_thread_sort, NULL);
   g_mutex_init(&priv->mutex);
+  g_mutex_init(&priv->recolor_mutex);
 
   /* recolor */
   priv->recolor.enabled          = false;
@@ -144,6 +148,7 @@ static void renderer_finalize(GObject* object) {
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
 
   zathura_renderer_stop(renderer);
+  g_mutex_clear(&(priv->recolor_mutex));
   g_mutex_clear(&(priv->mutex));
 
   g_free(priv->page_cache.cache);
@@ -214,7 +219,8 @@ ZathuraRenderRequest* zathura_render_request_new(ZathuraRenderer* renderer, zath
   priv->page        = page;
   priv->active_jobs = girara_list_new();
   g_mutex_init(&priv->jobs_mutex);
-  priv->render_plain = false;
+  atomic_init(&priv->last_view_time, 0);
+  atomic_init(&priv->render_plain, false);
 
   /* register the request with the renderer */
   renderer_register_request(renderer, request);
@@ -255,68 +261,90 @@ bool zathura_renderer_recolor_enabled(ZathuraRenderer* renderer) {
   g_return_val_if_fail(ZATHURA_IS_RENDERER(renderer), false);
 
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
-  return priv->recolor.enabled;
+  g_mutex_lock(&priv->recolor_mutex);
+  const bool enabled = priv->recolor.enabled;
+  g_mutex_unlock(&priv->recolor_mutex);
+  return enabled;
 }
 
 void zathura_renderer_enable_recolor(ZathuraRenderer* renderer, bool enable) {
   g_return_if_fail(ZATHURA_IS_RENDERER(renderer));
 
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
-  priv->recolor.enabled        = enable;
+  g_mutex_lock(&priv->recolor_mutex);
+  priv->recolor.enabled = enable;
+  g_mutex_unlock(&priv->recolor_mutex);
 }
 
 bool zathura_renderer_recolor_hue_enabled(ZathuraRenderer* renderer) {
   g_return_val_if_fail(ZATHURA_IS_RENDERER(renderer), false);
 
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
-  return priv->recolor.hue;
+  g_mutex_lock(&priv->recolor_mutex);
+  const bool hue = priv->recolor.hue;
+  g_mutex_unlock(&priv->recolor_mutex);
+  return hue;
 }
 
 void zathura_renderer_enable_recolor_hue(ZathuraRenderer* renderer, bool enable) {
   g_return_if_fail(ZATHURA_IS_RENDERER(renderer));
 
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
-  priv->recolor.hue            = enable;
+  g_mutex_lock(&priv->recolor_mutex);
+  priv->recolor.hue = enable;
+  g_mutex_unlock(&priv->recolor_mutex);
 }
 
 bool zathura_renderer_recolor_reverse_video_enabled(ZathuraRenderer* renderer) {
   g_return_val_if_fail(ZATHURA_IS_RENDERER(renderer), false);
 
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
-  return priv->recolor.reverse_video;
+  g_mutex_lock(&priv->recolor_mutex);
+  const bool reverse_video = priv->recolor.reverse_video;
+  g_mutex_unlock(&priv->recolor_mutex);
+  return reverse_video;
 }
 
 void zathura_renderer_enable_recolor_reverse_video(ZathuraRenderer* renderer, bool enable) {
   g_return_if_fail(ZATHURA_IS_RENDERER(renderer));
 
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
-  priv->recolor.reverse_video  = enable;
+  g_mutex_lock(&priv->recolor_mutex);
+  priv->recolor.reverse_video = enable;
+  g_mutex_unlock(&priv->recolor_mutex);
 }
 
 bool zathura_renderer_recolor_adjust_lightness_enabled(ZathuraRenderer* renderer) {
   g_return_val_if_fail(ZATHURA_IS_RENDERER(renderer), false);
 
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
-  return priv->recolor.adjust_lightness;
+  g_mutex_lock(&priv->recolor_mutex);
+  const bool adjust_lightness = priv->recolor.adjust_lightness;
+  g_mutex_unlock(&priv->recolor_mutex);
+  return adjust_lightness;
 }
 
 void zathura_renderer_enable_recolor_adjust_lightness(ZathuraRenderer* renderer, bool enable) {
   g_return_if_fail(ZATHURA_IS_RENDERER(renderer));
 
-  ZathuraRendererPrivate* priv   = zathura_renderer_get_instance_private(renderer);
+  ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
+  g_mutex_lock(&priv->recolor_mutex);
   priv->recolor.adjust_lightness = enable;
+  g_mutex_unlock(&priv->recolor_mutex);
 }
 
 void zathura_renderer_set_recolor_colors(ZathuraRenderer* renderer, const GdkRGBA* light, const GdkRGBA* dark) {
   g_return_if_fail(ZATHURA_IS_RENDERER(renderer));
 
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
+  g_mutex_lock(&priv->recolor_mutex);
   if (light != NULL) {
     priv->recolor.light = *light;
   }
   if (dark != NULL) {
     priv->recolor.dark = *dark;
   }
+  g_mutex_unlock(&priv->recolor_mutex);
 }
 
 void zathura_renderer_set_recolor_colors_str(ZathuraRenderer* renderer, const char* light, const char* dark) {
@@ -340,12 +368,14 @@ void zathura_renderer_get_recolor_colors(ZathuraRenderer* renderer, GdkRGBA* lig
   g_return_if_fail(ZATHURA_IS_RENDERER(renderer));
 
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
+  g_mutex_lock(&priv->recolor_mutex);
   if (light != NULL) {
     *light = priv->recolor.light;
   }
   if (dark != NULL) {
     *dark = priv->recolor.dark;
   }
+  g_mutex_unlock(&priv->recolor_mutex);
 }
 
 void zathura_renderer_lock(ZathuraRenderer* renderer) {
@@ -408,7 +438,7 @@ void zathura_render_request(ZathuraRenderRequest* request, gint64 last_view_time
       return;
     }
 
-    request_priv->last_view_time = last_view_time;
+    atomic_store_explicit(&request_priv->last_view_time, last_view_time, memory_order_relaxed);
 
     render_job_t* job = g_try_malloc0(sizeof(render_job_t));
     if (job == NULL) {
@@ -443,7 +473,7 @@ void zathura_render_request_update_view_time(ZathuraRenderRequest* request) {
   g_return_if_fail(ZATHURA_IS_RENDER_REQUEST(request));
 
   ZathuraRenderRequestPrivate* request_priv = zathura_render_request_get_instance_private(request);
-  request_priv->last_view_time              = g_get_real_time();
+  atomic_store_explicit(&request_priv->last_view_time, g_get_real_time(), memory_order_relaxed);
 }
 
 /* render job */
@@ -529,10 +559,10 @@ static double colorumax(const double h[3], double l, double l1, double l2) {
 /* RGB weights for computing lightness. Must sum to one */
 static const double weights[] = {0.30, 0.59, 0.11};
 
-static void recolor_slow(ZathuraRendererPrivate* priv, unsigned int page_width, unsigned int page_height,
+static void recolor_slow(const recolor_settings_t* settings, unsigned int page_width, unsigned int page_height,
                          cairo_surface_t* surface, girara_list_t* rectangles, bool found_images) {
-  const GdkRGBA rgb1 = priv->recolor.dark;
-  const GdkRGBA rgb2 = priv->recolor.light;
+  const GdkRGBA rgb1 = settings->dark;
+  const GdkRGBA rgb2 = settings->light;
 
   const double l1       = weights[0] * rgb1.red + weights[1] * rgb1.green + weights[2] * rgb1.blue;
   const double l2       = weights[0] * rgb2.red + weights[1] * rgb2.green + weights[2] * rgb2.blue;
@@ -553,7 +583,7 @@ static void recolor_slow(ZathuraRendererPrivate* priv, unsigned int page_width, 
       rgb2.blue * rgb2.alpha - l2,
   };
 
-  bool adjust_lightness = priv->recolor.adjust_lightness;
+  bool adjust_lightness = settings->adjust_lightness;
 
   const int rowstride  = cairo_image_surface_get_stride(surface);
   unsigned char* image = cairo_image_surface_get_data(surface);
@@ -563,7 +593,7 @@ static void recolor_slow(ZathuraRendererPrivate* priv, unsigned int page_width, 
 
     for (unsigned int x = 0; x < page_width; x++, data += 4) {
       /* Check if the pixel belongs to an image when in reverse video mode*/
-      if (priv->recolor.reverse_video == true && found_images == true) {
+      if (settings->reverse_video == true && found_images == true) {
         const bool inside_image = pixel_inside_rectangles(rectangles, x, y);
         /* If it's inside and image don't recolor */
         if (inside_image == true) {
@@ -579,7 +609,7 @@ static void recolor_slow(ZathuraRendererPrivate* priv, unsigned int page_width, 
       /* compute h, s, l data   */
       double l = weights[0] * rgb[0] + weights[1] * rgb[1] + weights[2] * rgb[2];
 
-      if (priv->recolor.hue == true) {
+      if (settings->hue == true) {
         /* adjusting lightness keeping hue of current color. white and black
          * go to grays of same ligtness as light and dark colors. */
         const double h[3] = {rgb[0] - l, rgb[1] - l, rgb[2] - l};
@@ -629,17 +659,17 @@ static void recolor_slow(ZathuraRendererPrivate* priv, unsigned int page_width, 
   }
 }
 
-static void recolor_fast(ZathuraRendererPrivate* priv, unsigned int page_width, unsigned int page_height,
+static void recolor_fast(const recolor_settings_t* settings, unsigned int page_width, unsigned int page_height,
                          cairo_surface_t* surface, girara_list_t* rectangles, bool found_images) {
-  const GdkRGBA rgb1 = priv->recolor.dark;
-  const GdkRGBA rgb2 = priv->recolor.light;
+  const GdkRGBA rgb1 = settings->dark;
+  const GdkRGBA rgb2 = settings->light;
 
   const double l1 = weights[0] * rgb1.red + weights[1] * rgb1.green + weights[2] * rgb1.blue;
   const double l2 = weights[0] * rgb2.red + weights[1] * rgb2.green + weights[2] * rgb2.blue;
 
   const double rgb_diff[] = {rgb2.red - rgb1.red, rgb2.green - rgb1.green, rgb2.blue - rgb1.blue};
 
-  bool adjust_lightness = priv->recolor.adjust_lightness;
+  bool adjust_lightness = settings->adjust_lightness;
 
   const int rowstride  = cairo_image_surface_get_stride(surface);
   unsigned char* image = cairo_image_surface_get_data(surface);
@@ -649,7 +679,7 @@ static void recolor_fast(ZathuraRendererPrivate* priv, unsigned int page_width, 
 
     for (unsigned int x = 0; x < page_width; x++, data += 4) {
       /* Check if the pixel belongs to an image when in reverse video mode*/
-      if (priv->recolor.reverse_video == true && found_images == true) {
+      if (settings->reverse_video == true && found_images == true) {
         const bool inside_image = pixel_inside_rectangles(rectangles, x, y);
         /* If it's inside and image don't recolor */
         if (inside_image == true) {
@@ -665,7 +695,7 @@ static void recolor_fast(ZathuraRendererPrivate* priv, unsigned int page_width, 
       /* compute h, s, l data   */
       double l = weights[0] * rgb[0] + weights[1] * rgb[1] + weights[2] * rgb[2];
 
-      if (priv->recolor.hue == true) {
+      if (settings->hue == true) {
         /* adjusting lightness keeping hue of current color. white and black
          * go to grays of same ligtness as light and dark colors. */
         const double h[3] = {rgb[0] - l, rgb[1] - l, rgb[2] - l};
@@ -711,7 +741,7 @@ static void recolor_fast(ZathuraRendererPrivate* priv, unsigned int page_width, 
   }
 }
 
-static void recolor(ZathuraRendererPrivate* priv, zathura_page_t* page, unsigned int page_width,
+static void recolor(const recolor_settings_t* settings, zathura_page_t* page, unsigned int page_width,
                     unsigned int page_height, cairo_surface_t* surface, zathura_device_factors_t device_factors) {
   /* uses a representation of a rgb color as follows:
      - a lightness scalar (between 0,1), which is a weighted average of r, g, b,
@@ -729,20 +759,20 @@ static void recolor(ZathuraRendererPrivate* priv, zathura_page_t* page, unsigned
 
   cairo_surface_flush(surface);
 
-  const GdkRGBA rgb1 = priv->recolor.dark;
-  const GdkRGBA rgb2 = priv->recolor.light;
+  const GdkRGBA rgb1 = settings->dark;
+  const GdkRGBA rgb2 = settings->light;
 
   /* Decide if we can use the older, faster formulas */
   const bool fast_formula =
-      (!priv->recolor.hue || (fabs(rgb1.red - rgb1.blue) < DBL_EPSILON && fabs(rgb1.red - rgb1.green) < DBL_EPSILON &&
-                              fabs(rgb2.red - rgb2.blue) < DBL_EPSILON && fabs(rgb2.red - rgb2.green) < DBL_EPSILON)) &&
+      (!settings->hue || (fabs(rgb1.red - rgb1.blue) < DBL_EPSILON && fabs(rgb1.red - rgb1.green) < DBL_EPSILON &&
+                          fabs(rgb2.red - rgb2.blue) < DBL_EPSILON && fabs(rgb2.red - rgb2.green) < DBL_EPSILON)) &&
       (rgb1.alpha >= 1. - DBL_EPSILON && rgb2.alpha >= 1. - DBL_EPSILON);
 
   g_autoptr(girara_list_t) rectangles = NULL;
   bool found_images                   = false;
 
   /* If in reverse video mode retrieve images */
-  if (priv->recolor.reverse_video == true) {
+  if (settings->reverse_video == true) {
     g_autoptr(girara_list_t) images = zathura_page_images_get(page, NULL);
     found_images                    = (images != NULL);
 
@@ -772,9 +802,9 @@ static void recolor(ZathuraRendererPrivate* priv, zathura_page_t* page, unsigned
   }
 
   if (fast_formula == true) {
-    recolor_fast(priv, page_width, page_height, surface, rectangles, found_images);
+    recolor_fast(settings, page_width, page_height, surface, rectangles, found_images);
   } else {
-    recolor_slow(priv, page_width, page_height, surface, rectangles, found_images);
+    recolor_slow(settings, page_width, page_height, surface, rectangles, found_images);
   }
 
   cairo_surface_mark_dirty(surface);
@@ -824,6 +854,11 @@ static bool render(render_job_t* job, ZathuraRenderRequest* request, ZathuraRend
   ZathuraRenderRequestPrivate* request_priv = zathura_render_request_get_instance_private(request);
   zathura_page_t* page                      = request_priv->page;
 
+  recolor_settings_t recolor_settings;
+  g_mutex_lock(&priv->recolor_mutex);
+  recolor_settings = priv->recolor;
+  g_mutex_unlock(&priv->recolor_mutex);
+
   /* parse the page on first render */
   if (zathura_renderer_load_page(renderer, page) == false) {
     return false;
@@ -840,7 +875,7 @@ static bool render(render_job_t* job, ZathuraRenderRequest* request, ZathuraRend
 
   zathura_device_factors_t device_factors = {0};
   double real_scale                       = 1;
-  if (request_priv->render_plain == false) {
+  if (atomic_load_explicit(&request_priv->render_plain, memory_order_relaxed) == false) {
     /* page size in user pixels based on document zoom: if PPI information is
      * correct, 100% zoom will result in 72 documents points per inch of screen
      * (i.e. document size on screen matching the physical paper size). */
@@ -855,13 +890,13 @@ static bool render(render_job_t* job, ZathuraRenderRequest* request, ZathuraRend
   }
 
   cairo_format_t format;
-  if (priv->recolor.enabled) {
+  if (recolor_settings.enabled) {
     format = CAIRO_FORMAT_ARGB32;
   } else {
     format = CAIRO_FORMAT_RGB24;
   }
   cairo_surface_t* surface = cairo_image_surface_create(format, page_width, page_height);
-  if (request_priv->render_plain == false) {
+  if (atomic_load_explicit(&request_priv->render_plain, memory_order_relaxed) == false) {
     cairo_surface_set_device_scale(surface, device_factors.x, device_factors.y);
   }
 
@@ -885,8 +920,8 @@ static bool render(render_job_t* job, ZathuraRenderRequest* request, ZathuraRend
   }
 
   /* recolor */
-  if (request_priv->render_plain == false && priv->recolor.enabled == true) {
-    recolor(priv, page, page_width, page_height, surface, device_factors);
+  if (request_priv->render_plain == false && recolor_settings.enabled == true) {
+    recolor(&recolor_settings, page, page_width, page_height, surface, device_factors);
   }
 
   if (!invoke_completed_signal(job, surface)) {
@@ -914,6 +949,11 @@ cairo_surface_t* zathura_renderer_render_page(ZathuraRenderer* renderer, zathura
   ZathuraRendererPrivate* priv = zathura_renderer_get_instance_private(renderer);
   zathura_document_t* document = zathura_page_get_document(page);
 
+  recolor_settings_t recolor_settings;
+  g_mutex_lock(&priv->recolor_mutex);
+  recolor_settings = priv->recolor;
+  g_mutex_unlock(&priv->recolor_mutex);
+
   /* parse the page on first render */
   if (zathura_renderer_load_page(renderer, page) == false) {
     return NULL;
@@ -926,7 +966,7 @@ cairo_surface_t* zathura_renderer_render_page(ZathuraRenderer* renderer, zathura
   page_width *= device_factors.x;
   page_height *= device_factors.y;
 
-  const cairo_format_t format = priv->recolor.enabled ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24;
+  const cairo_format_t format = recolor_settings.enabled ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24;
   cairo_surface_t* surface    = cairo_image_surface_create(format, page_width, page_height);
   cairo_surface_set_device_scale(surface, device_factors.x, device_factors.y);
   if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
@@ -939,8 +979,8 @@ cairo_surface_t* zathura_renderer_render_page(ZathuraRenderer* renderer, zathura
     return NULL;
   }
 
-  if (priv->recolor.enabled == true) {
-    recolor(priv, page, page_width, page_height, surface, device_factors);
+  if (recolor_settings.enabled == true) {
+    recolor(&recolor_settings, page, page_width, page_height, surface, device_factors);
   }
 
   return surface;
@@ -1003,8 +1043,9 @@ static gint render_thread_sort(gconstpointer a, gconstpointer b, gpointer UNUSED
     ZathuraRenderRequestPrivate* priv_a = zathura_render_request_get_instance_private(job_a->request);
     ZathuraRenderRequestPrivate* priv_b = zathura_render_request_get_instance_private(job_b->request);
 
-    return priv_a->last_view_time < priv_b->last_view_time ? -1
-                                                           : (priv_a->last_view_time > priv_b->last_view_time ? 1 : 0);
+    const gint64 view_time_a = atomic_load_explicit(&priv_a->last_view_time, memory_order_relaxed);
+    const gint64 view_time_b = atomic_load_explicit(&priv_b->last_view_time, memory_order_relaxed);
+    return view_time_a < view_time_b ? -1 : (view_time_a > view_time_b ? 1 : 0);
   }
 
   /* sort aborted entries earlier so that they are thrown out of the queue */
@@ -1055,8 +1096,9 @@ static ssize_t page_cache_lru_invalidate(ZathuraRenderer* renderer) {
     g_return_val_if_fail(tmp_request != NULL, -1);
     ZathuraRenderRequestPrivate* request_priv = zathura_render_request_get_instance_private(tmp_request);
 
-    if (request_priv->last_view_time < lru_view_time) {
-      lru_view_time = request_priv->last_view_time;
+    const gint64 view_time = atomic_load_explicit(&request_priv->last_view_time, memory_order_relaxed);
+    if (view_time < lru_view_time) {
+      lru_view_time = view_time;
       lru_index     = i;
       request       = tmp_request;
     }
@@ -1125,12 +1167,12 @@ void zathura_render_request_set_render_plain(ZathuraRenderRequest* request, bool
   g_return_if_fail(ZATHURA_IS_RENDER_REQUEST(request));
 
   ZathuraRenderRequestPrivate* priv = zathura_render_request_get_instance_private(request);
-  priv->render_plain                = render_plain;
+  atomic_store_explicit(&priv->render_plain, render_plain, memory_order_relaxed);
 }
 
 bool zathura_render_request_get_render_plain(ZathuraRenderRequest* request) {
   g_return_val_if_fail(ZATHURA_IS_RENDER_REQUEST(request), false);
 
   ZathuraRenderRequestPrivate* priv = zathura_render_request_get_instance_private(request);
-  return priv->render_plain;
+  return atomic_load_explicit(&priv->render_plain, memory_order_relaxed);
 }
