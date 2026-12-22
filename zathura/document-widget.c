@@ -235,7 +235,13 @@ static void zathura_document_widget_get_page_position(ZathuraDocumentWidget* doc
   ZathuraDocumentWidgetPrivate* priv = zathura_document_widget_get_instance_private(document);
 
   const unsigned int c0   = priv->first_page_column;
-  const unsigned int ncol = priv->pages_per_row;
+  const unsigned int ncol = priv->ncol;
+
+  if (ncol == 0) {
+    *row = 0;
+    *col = 0;
+    return;
+  }
 
   *row = (page_index + c0 - 1) / ncol;
   *col = (page_index + c0 - 1) % ncol;
@@ -253,10 +259,14 @@ static void zathura_document_widget_arrange_grid(ZathuraDocumentWidget* widget) 
   ZathuraDocumentWidgetPrivate* priv = zathura_document_widget_get_instance_private(widget);
   zathura_document_t* z_document     = zathura_get_document(priv->zathura);
 
-  const unsigned int c0   = priv->first_page_column;
-  const unsigned int ncol = priv->pages_per_row;
+  /* use the sizes the grid was allocated with: a failed allocation leaves
+   * ncol/nrow at 0 and a stale pages_per_row must never be indexed */
+  if (priv->col_widths == NULL || priv->row_heights == NULL || priv->ncol == 0 || priv->nrow == 0) {
+    return;
+  }
+  const unsigned int ncol = priv->ncol;
+  const unsigned int nrow = priv->nrow;
   const unsigned int npag = zathura_document_get_number_of_pages(z_document);
-  const unsigned int nrow = (npag + c0 - 1 + ncol - 1) / ncol;
 
   const unsigned int page_v_padding = priv->page_v_padding;
   const unsigned int page_h_padding = priv->page_h_padding;
@@ -462,17 +472,31 @@ void zathura_document_widget_refresh_layout(ZathuraDocumentWidget* document) {
   const unsigned int c0   = priv->first_page_column;
   const unsigned int ncol = priv->pages_per_row;
   const unsigned int npag = zathura_document_get_number_of_pages(z_document);
-  const unsigned int nrow = (npag + c0 - 1 + ncol - 1) / ncol;
+
+  if (ncol == 0 || npag == 0) {
+    priv->ncol = 0;
+    priv->nrow = 0;
+    return;
+  }
+
+  /* compute in 64 bit: pages-per-row is user/database controlled and a huge
+   * value overflows the unsigned row count */
+  const uint64_t rows64   = ((uint64_t)npag + c0 - 1 + ncol - 1) / ncol;
+  const unsigned int nrow = (unsigned int)MIN(rows64, (uint64_t)UINT_MAX);
 
   document_widget_line_s* tmp = g_try_realloc_n(priv->col_widths, ncol, sizeof(document_widget_line_s));
   if (tmp == NULL) {
     girara_error("Failed to allocate document grid (%u columns, %u rows)", ncol, nrow);
+    priv->ncol = 0;
+    priv->nrow = 0;
     return;
   }
   priv->col_widths = tmp;
   tmp              = g_try_realloc_n(priv->row_heights, nrow, sizeof(document_widget_line_s));
   if (tmp == NULL) {
     girara_error("Failed to allocate document grid (%u columns, %u rows)", ncol, nrow);
+    priv->ncol = 0;
+    priv->nrow = 0;
     return;
   }
   priv->row_heights = tmp;
@@ -619,7 +643,9 @@ void zathura_document_widget_get_document_size(ZathuraDocumentWidget* document, 
   g_return_if_fail(document != NULL && height != NULL && width != NULL);
   ZathuraDocumentWidgetPrivate* priv = zathura_document_widget_get_instance_private(document);
 
-  if (priv->col_widths == NULL || priv->row_heights == NULL) {
+  if (priv->col_widths == NULL || priv->row_heights == NULL || priv->nrow == 0 || priv->ncol == 0) {
+    *height = 0;
+    *width  = 0;
     return;
   }
 
@@ -699,6 +725,19 @@ void zathura_document_widget_set_page_layout(ZathuraDocumentWidget* document, un
   g_return_if_fail(document != NULL);
 
   ZathuraDocumentWidgetPrivate* priv = zathura_document_widget_get_instance_private(document);
+
+  /* pages-per-row comes from the setting or a (possibly corrupt) database:
+   * keep it in a range the layout arithmetic can handle */
+  if (pages_per_row < 1) {
+    pages_per_row = 1;
+  }
+  zathura_document_t* z_document = priv->zathura != NULL ? zathura_get_document(priv->zathura) : NULL;
+  if (z_document != NULL) {
+    const unsigned int npag = zathura_document_get_number_of_pages(z_document);
+    if (npag > 0 && pages_per_row > npag) {
+      pages_per_row = npag;
+    }
+  }
 
   priv->page_v_padding = page_v_padding;
   priv->page_h_padding = page_h_padding;

@@ -2,6 +2,7 @@
 
 #include "adjustment.h"
 
+#include <float.h>
 #include <math.h>
 
 #include "document-widget.h"
@@ -15,6 +16,13 @@ double page_calc_height_width(zathura_document_t* document, zathura_page_t* page
   const double zoom   = zathura_page_get_zoom(page);
   const double height = zathura_page_get_height(page);
   const double width  = zathura_page_get_width(page);
+
+  /* a page that failed to load has no size: never divide by zero */
+  if (!isfinite(width) || !isfinite(height) || width < DBL_EPSILON || height < DBL_EPSILON) {
+    *page_height = 0;
+    *page_width  = 0;
+    return 0.0;
+  }
 
   double scale = zoom * zathura_document_get_scale(document);
 
@@ -64,6 +72,9 @@ unsigned int position_to_page_number(zathura_t* zathura, double pos_x, double po
   unsigned int c0   = zathura_document_widget_get_first_page_column(doc_widget);
   unsigned int npag = zathura_document_get_number_of_pages(document);
   unsigned int ncol = zathura_document_widget_get_pages_per_row(doc_widget);
+  if (ncol == 0 || npag == 0) {
+    return 0;
+  }
   unsigned int nrow = (npag + c0 - 1 + ncol - 1) / ncol;
 
   // This could be done using binary search if linear is too slow

@@ -379,7 +379,7 @@ void cb_page_layout_value_changed(girara_session_t* session, const char* name, g
   g_return_if_fail(session->global.data != NULL);
   zathura_t* zathura = session->global.data;
 
-  /* pages-per-row must not be 0 */
+  /* pages-per-row must not be 0 and must fit the layout arithmetic */
   if (g_strcmp0(name, "pages-per-row") == 0) {
     unsigned int pages_per_row = *((const unsigned int*)value);
     if (pages_per_row == 0) {
@@ -387,6 +387,16 @@ void cb_page_layout_value_changed(girara_session_t* session, const char* name, g
       girara_setting_set(session, name, &pages_per_row);
       girara_notify(session, GIRARA_WARNING, _("'%s' must not be 0. Set to 1."), name);
       return;
+    }
+    if (zathura_has_document(zathura)) {
+      const unsigned int npag = zathura_document_get_number_of_pages(zathura_get_document(zathura));
+      if (npag > 0 && pages_per_row > npag) {
+        /* more columns than pages is meaningless; the recursive callback
+         * lays out the clamped value */
+        pages_per_row = npag;
+        girara_setting_set(session, name, &pages_per_row);
+        return;
+      }
     }
   }
 
