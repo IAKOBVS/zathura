@@ -171,8 +171,18 @@ const char* zathura_dbus_get_name(zathura_t* zathura) {
 }
 
 void zathura_dbus_edit(zathura_t* zathura, unsigned int page, unsigned int x, unsigned int y) {
+  if (zathura == NULL || zathura->dbus == NULL) {
+    return;
+  }
+
   ZathuraDbus* edit        = zathura->dbus;
   ZathuraDbusPrivate* priv = zathura_dbus_get_instance_private(edit);
+
+  /* the connection is only set once the bus name was acquired, and there is
+   * nothing to edit without an open document */
+  if (priv->connection == NULL || zathura_has_document(priv->zathura) == false) {
+    return;
+  }
 
   const char* filename = zathura_document_get_path(zathura_get_document(priv->zathura));
 

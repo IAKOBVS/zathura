@@ -4,6 +4,7 @@
 #include <girara/datastructures.h>
 
 #include "database-sqlite.h"
+#include "dbus-interface.h"
 #include "document.h"
 #include "jumplist.h"
 #include "zathura.h"
@@ -62,9 +63,16 @@ static void test_jumplist_reload(void) {
   g_object_unref(db);
 }
 
+static void test_dbus_edit_without_dbus(void) {
+  zathura_t zathura = {0};
+  /* no D-Bus object: must be a no-op instead of dereferencing NULL */
+  zathura_dbus_edit(&zathura, 0, 0, 0);
+}
+
 int main(int argc, char* argv[]) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/document/open", test_open);
   g_test_add_func("/document/jumplist_reload", test_jumplist_reload);
+  g_test_add_func("/document/dbus_edit_without_dbus", test_dbus_edit_without_dbus);
   return g_test_run();
 }
