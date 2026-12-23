@@ -1682,6 +1682,9 @@ bool adjust_view(zathura_t* zathura) {
     return true;
   }
 
+  /* respect the configured zoom limits */
+  newzoom = zathura_correct_zoom_value(zathura->ui.session, newzoom);
+
   /* save new zoom and recompute cell size */
   zathura_document_set_zoom(document, newzoom);
   zathura_document_widget_compute_layout(ZATHURA_DOCUMENT_WIDGET(zathura->ui.document_widget));
