@@ -120,7 +120,7 @@ if xvfb.found()
     timeout: 60*60,
     is_parallel: false,
     protocol: 'tap',
-    env: [
+    env: env + [
       'NO_AT_BRIDGE=1',
       'GTK_A11Y=none',
       'MESA_LOG=null',
@@ -133,7 +133,7 @@ if xvfb.found()
     timeout: 60*60,
     is_parallel: false,
     protocol: 'tap',
-    env: [
+    env: env + [
       'NO_AT_BRIDGE=1',
       'GTK_A11Y=none',
       'MESA_LOG=null',
