@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Zlib */
 
+#include <math.h>
+
 #include <glib.h>
 #include <girara/input-history.h>
 #include <sqlite3.h>
@@ -186,6 +188,34 @@ static void test_adjustment(void) {
   zathura_adjustment_set_value(wide, 5);
   g_assert_cmpfloat_with_epsilon(gtk_adjustment_get_value(wide), 0, 0.0001);
   g_object_unref(wide);
+
+  g_object_unref(adjustment);
+}
+
+/* H1b known bug: zathura_adjustment_get_ratio divides by (upper - lower)
+ * without a guard (zathura/adjustment.c). While the marker is 1 the test pins
+ * the observed NaN and skips; once production guards the division the pinned
+ * assertion fails, which forces the marker to be removed instead of letting a
+ * NaN regression skip silently. Flip to 0 together with the production fix. */
+#define KNOWN_BUG_H1B 1
+
+static void test_adjustment_zero_extent(void) {
+  GtkAdjustment* adjustment = gtk_adjustment_new(0, 0, 0, 0, 0, 0);
+  g_assert_nonnull(adjustment);
+  g_assert_cmpfloat(gtk_adjustment_get_upper(adjustment), ==, gtk_adjustment_get_lower(adjustment));
+
+  const double ratio = zathura_adjustment_get_ratio(adjustment);
+#if KNOWN_BUG_H1B
+  g_assert_true(isnan(ratio));
+  g_test_skip("H1b: zathura_adjustment_get_ratio divides by (upper - lower) == 0");
+#else
+  g_assert_cmpfloat_with_epsilon(ratio, 0.0, 0.0001);
+#endif
+
+  /* the value helpers already keep an empty adjustment at the lower bound */
+  zathura_adjustment_set_value_from_ratio(adjustment, 0.5);
+  g_assert_cmpfloat_with_epsilon(gtk_adjustment_get_value(adjustment), 0.0, 0.0001);
+  g_assert_true(zathura_adjustment_value_matches_ratio(adjustment, 0.5));
 
   g_object_unref(adjustment);
 }
@@ -615,6 +645,7 @@ int main(int argc, char* argv[]) {
   g_test_add_func("/core/link_new_types", test_link_new_types);
   g_test_add_func("/core/index_element_object", test_index_element_object);
   g_test_add_func("/core/adjustment", test_adjustment);
+  g_test_add_func("/core/adjustment_zero_extent", test_adjustment_zero_extent);
   g_test_add_func("/core/content_type", test_content_type);
   g_test_add_func("/core/sqlite_database", test_sqlite_database);
   g_test_add_func("/core/file_monitor", test_file_monitor);
