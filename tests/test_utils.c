@@ -21,6 +21,23 @@ static void test_first_page_column(void) {
   g_assert_true(find_first_page_column("3:1:2", 7) == 2);
 }
 
+/* a duplicate rectangle is rejected by the unique append, so its allocation
+ * must be freed by the caller (visible under valgrind/ASan) */
+static void test_flatten_duplicates(void) {
+  girara_list_t* rectangles = girara_list_new_with_free(g_free);
+  for (unsigned int i = 0; i < 2; ++i) {
+    zathura_rectangle_t* r = g_new0(zathura_rectangle_t, 1);
+    *r                     = (zathura_rectangle_t){10, 10, 20, 20};
+    girara_list_append(rectangles, r);
+  }
+
+  girara_list_t* flat = flatten_rectangles(rectangles);
+  g_assert_nonnull(flat);
+  g_assert_cmpuint(girara_list_size(flat), ==, 1);
+  girara_list_free(flat);
+  girara_list_free(rectangles);
+}
+
 static void test_parse_search_limit(void) {
   zathura_search_limit_t limit = ZATHURA_SEARCH_LIMIT_FIRST;
   g_assert_true(parse_search_limit("all", &limit));
@@ -398,6 +415,7 @@ int main(int argc, char* argv[]) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/utils/file_valid_extension", test_file_valid_extension);
   g_test_add_func("/utils/first_page_column", test_first_page_column);
+  g_test_add_func("/utils/flatten_duplicates", test_flatten_duplicates);
   g_test_add_func("/utils/parse_search_limit", test_parse_search_limit);
   g_test_add_func("/utils/search_limit_stops", test_search_limit_stops);
   g_test_add_func("/utils/search_page_index", test_search_page_index);
