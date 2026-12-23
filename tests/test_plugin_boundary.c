@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: Zlib */
 
 #include <fcntl.h>
+#include <math.h>
 #include <unistd.h>
 
 #include <glib.h>
 #include <glib/gstdio.h>
 
+#include "adjustment.h"
 #include "content-type.h"
 #include "document.h"
 #include "internal.h"
@@ -251,6 +253,102 @@ static void test_page_init_failure(void) {
   g_unlink(path);
 }
 
+/* a failed page_init may already have stored plugin data; it must be released
+ * before returning so a retry does not leak it */
+static void test_page_init_failure_releases_data(void) {
+  zathura_t* zathura           = zathura_new_for_test();
+  g_autofree char* path        = make_plain_file();
+  zathura_document_t* document = open_stub_document(zathura, path);
+
+  zathura_page_t* page = zathura_document_get_page(document, 0);
+  g_assert_nonnull(page);
+
+  g_setenv("ZATHURA_TEST_STUB_PAGE_INIT", "leak", TRUE);
+
+  zathura_error_t error = ZATHURA_ERROR_OK;
+  g_assert_false(zathura_page_load(page, &error));
+  g_assert_cmpint(error, ==, ZATHURA_ERROR_UNKNOWN);
+  g_assert_false(zathura_page_is_loaded(page));
+  g_assert_null(zathura_page_get_data(page));
+
+  g_unsetenv("ZATHURA_TEST_STUB_PAGE_INIT");
+
+  error = ZATHURA_ERROR_OK;
+  g_assert_true(zathura_page_load(page, &error));
+  g_assert_cmpint(error, ==, ZATHURA_ERROR_OK);
+  g_assert_true(zathura_page_is_loaded(page));
+
+  g_assert_cmpint(zathura_document_free(document), ==, ZATHURA_ERROR_OK);
+  zathura_free_for_test(zathura);
+  g_unlink(path);
+}
+
+/* getters that hand the plugin page data through must lazy-load the page */
+static void test_page_getters_load_lazy_page(void) {
+  zathura_t* zathura           = zathura_new_for_test();
+  g_autofree char* path        = make_plain_file();
+  zathura_document_t* document = open_stub_document(zathura, path);
+
+  zathura_page_t* forms_page = zathura_document_get_page(document, 0);
+  zathura_page_t* image_page = zathura_document_get_page(document, 1);
+  g_assert_nonnull(forms_page);
+  g_assert_nonnull(image_page);
+  g_assert_false(zathura_page_is_loaded(forms_page));
+  g_assert_false(zathura_page_is_loaded(image_page));
+
+  g_setenv("ZATHURA_TEST_STUB_PAGE_FORMS", "1", TRUE);
+  g_setenv("ZATHURA_TEST_STUB_PAGE_IMAGE_CAIRO", "1", TRUE);
+
+  zathura_error_t error = ZATHURA_ERROR_OK;
+  girara_list_t* fields = zathura_page_form_fields_get(forms_page, &error);
+  g_assert_cmpint(error, ==, ZATHURA_ERROR_OK);
+  g_assert_nonnull(fields);
+  girara_list_free(fields);
+  g_assert_true(zathura_page_is_loaded(forms_page));
+
+  zathura_image_t image    = {0};
+  error                    = ZATHURA_ERROR_OK;
+  cairo_surface_t* surface = zathura_page_image_get_cairo(image_page, &image, &error);
+  g_assert_cmpint(error, ==, ZATHURA_ERROR_OK);
+  g_assert_nonnull(surface);
+  cairo_surface_destroy(surface);
+  g_assert_true(zathura_page_is_loaded(image_page));
+
+  g_unsetenv("ZATHURA_TEST_STUB_PAGE_FORMS");
+  g_unsetenv("ZATHURA_TEST_STUB_PAGE_IMAGE_CAIRO");
+
+  g_assert_cmpint(zathura_document_free(document), ==, ZATHURA_ERROR_OK);
+  zathura_free_for_test(zathura);
+  g_unlink(path);
+}
+
+/* a page that failed to load reports a zero size: the scale computation must
+ * not divide by zero and return NaN */
+static void test_page_calc_zero_size(void) {
+  zathura_t* zathura           = zathura_new_for_test();
+  g_autofree char* path        = make_plain_file();
+  zathura_document_t* document = open_stub_document(zathura, path);
+
+  zathura_page_t* page = zathura_document_get_page(document, 0);
+  g_assert_nonnull(page);
+
+  g_setenv("ZATHURA_TEST_STUB_PAGE_INIT", "fail", TRUE);
+  zathura_document_set_rotation(document, 90);
+
+  unsigned int page_height = 0;
+  unsigned int page_width  = 0;
+  const double scale       = page_calc_height_width(document, page, &page_height, &page_width, true);
+  g_assert_true(isfinite(scale));
+  g_assert_cmpuint(page_height, ==, 0);
+  g_assert_cmpuint(page_width, ==, 0);
+
+  g_unsetenv("ZATHURA_TEST_STUB_PAGE_INIT");
+  zathura_document_set_rotation(document, 0);
+  g_assert_cmpint(zathura_document_free(document), ==, ZATHURA_ERROR_OK);
+  zathura_free_for_test(zathura);
+  g_unlink(path);
+}
+
 /* optional page data that is not a plain list: a cairo surface for an image,
  * a selection rectangle list, and a signature list */
 static void test_page_surface_functions(void) {
@@ -428,14 +526,22 @@ static void test_document_password_retry(void) {
 
   g_setenv("ZATHURA_TEST_STUB_DOCUMENT_PASSWORD", "secret", TRUE);
 
-  zathura_error_t error = ZATHURA_ERROR_OK;
-  g_assert_null(zathura_document_open(zathura, path, NULL, "wrong", &error));
+  zathura_error_t error  = ZATHURA_ERROR_OK;
+  g_autofree char* wrong = g_strdup("wrong");
+  g_assert_null(zathura_document_open(zathura, path, NULL, wrong, &error));
   g_assert_cmpint(error, ==, ZATHURA_ERROR_INVALID_PASSWORD);
 
   error                        = ZATHURA_ERROR_OK;
-  zathura_document_t* document = zathura_document_open(zathura, path, NULL, "secret", &error);
+  char* password               = g_strdup("secret");
+  zathura_document_t* document = zathura_document_open(zathura, path, NULL, password, &error);
   g_assert_nonnull(document);
   g_assert_cmpint(error, ==, ZATHURA_ERROR_OK);
+  /* the document keeps its own copy: free the caller's string and reuse it */
+  g_free(password);
+  for (unsigned int i = 0; i < 32; i++) {
+    g_autofree char* churn = g_strdup("XXXXXX");
+    g_assert_cmpstr(churn, ==, "XXXXXX");
+  }
   g_assert_cmpstr(zathura_document_get_password(document), ==, "secret");
 
   g_assert_cmpint(zathura_document_free(document), ==, ZATHURA_ERROR_OK);
@@ -443,6 +549,138 @@ static void test_document_password_retry(void) {
   g_unsetenv("ZATHURA_TEST_STUB_DOCUMENT_PASSWORD");
   zathura_free_for_test(zathura);
   g_unlink(path);
+}
+
+/* the password is owned by the document: NULL stays NULL and the caller's heap
+ * string may be freed right after open */
+static void test_document_password_owned(void) {
+  zathura_t* zathura    = zathura_new_for_test();
+  g_autofree char* path = make_plain_file();
+
+  zathura_error_t error        = ZATHURA_ERROR_OK;
+  zathura_document_t* document = zathura_document_open(zathura, path, NULL, NULL, &error);
+  g_assert_nonnull(document);
+  g_assert_cmpint(error, ==, ZATHURA_ERROR_OK);
+  g_assert_null(zathura_document_get_password(document));
+  g_assert_cmpint(zathura_document_free(document), ==, ZATHURA_ERROR_OK);
+
+  char* password = g_strdup("owned");
+  error          = ZATHURA_ERROR_OK;
+  document       = zathura_document_open(zathura, path, NULL, password, &error);
+  g_assert_nonnull(document);
+  g_assert_cmpint(error, ==, ZATHURA_ERROR_OK);
+  g_free(password);
+  g_assert_cmpstr(zathura_document_get_password(document), ==, "owned");
+  /* ASan proves the document owns (and frees) its copy exactly once */
+  g_assert_cmpint(zathura_document_free(document), ==, ZATHURA_ERROR_OK);
+  zathura_free_for_test(zathura);
+  g_unlink(path);
+}
+
+static gpointer load_width_thread(gpointer data) {
+  zathura_page_t* page = data;
+  return GINT_TO_POINTER((int)zathura_page_get_width(page));
+}
+
+/* two threads loading the same page: one parses it, the other waits for the
+ * document lock and then sees the loaded page */
+static void test_page_concurrent_load(void) {
+  zathura_t* zathura           = zathura_new_for_test();
+  g_autofree char* path        = make_plain_file();
+  zathura_document_t* document = open_stub_document(zathura, path);
+
+  zathura_page_t* page = zathura_document_get_page(document, 0);
+  g_assert_nonnull(page);
+
+  GThread* first  = g_thread_new("load-a", load_width_thread, page);
+  GThread* second = g_thread_new("load-b", load_width_thread, page);
+  g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(first)), ==, 100);
+  g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(second)), ==, 100);
+  g_assert_true(zathura_page_is_loaded(page));
+
+  g_assert_cmpint(zathura_document_free(document), ==, ZATHURA_ERROR_OK);
+  zathura_free_for_test(zathura);
+  g_unlink(path);
+}
+
+/* a page API called from the plugin while it is loading that same page must
+ * not re-enter the plugin nor deadlock on the document lock */
+static void test_page_reentrant_load(void) {
+  if (!g_test_subprocess()) {
+    g_test_trap_subprocess(NULL, 15 * G_USEC_PER_SEC, 0);
+    g_test_trap_assert_passed();
+    return;
+  }
+
+  alarm(5);
+  const char* const modes[] = {"width", "label"};
+  for (unsigned int i = 0; i < G_N_ELEMENTS(modes); i++) {
+    zathura_t* zathura    = zathura_new_for_test();
+    g_autofree char* path = make_plain_file();
+
+    g_setenv("ZATHURA_TEST_STUB_PAGE_REENTER", modes[i], TRUE);
+    zathura_document_t* document = open_stub_document(zathura, path);
+    zathura_page_t* page         = zathura_document_get_page(document, 0);
+    g_assert_nonnull(page);
+    g_assert_cmpfloat(zathura_page_get_width(page), ==, 100.0);
+    g_assert_cmpfloat(zathura_page_get_height(page), ==, 200.0);
+    g_assert_true(zathura_page_is_loaded(page));
+    g_unsetenv("ZATHURA_TEST_STUB_PAGE_REENTER");
+
+    g_assert_cmpint(zathura_document_free(document), ==, ZATHURA_ERROR_OK);
+    zathura_free_for_test(zathura);
+    g_unlink(path);
+  }
+  alarm(0);
+}
+
+/* while a page is being parsed, is_loaded must report false (it means
+ * "parsed"), yet a getter re-entered from the parsing thread must still work */
+static void test_page_loading_state(void) {
+  if (!g_test_subprocess()) {
+    g_test_trap_subprocess(NULL, 15 * G_USEC_PER_SEC, 0);
+    g_test_trap_assert_passed();
+    return;
+  }
+
+  alarm(10);
+  zathura_t* zathura           = zathura_new_for_test();
+  g_autofree char* path        = make_plain_file();
+  zathura_document_t* document = open_stub_document(zathura, path);
+  zathura_page_t* page         = zathura_document_get_page(document, 0);
+  g_assert_nonnull(page);
+
+  g_autofree char* base    = g_strconcat(path, ".hold", NULL);
+  g_autofree char* entered = g_strconcat(base, ".entered", NULL);
+  g_autofree char* go      = g_strconcat(base, ".go", NULL);
+  g_setenv("ZATHURA_TEST_STUB_PAGE_REENTER", "hold", TRUE);
+  g_setenv("ZATHURA_TEST_STUB_PAGE_INIT_HOLD", base, TRUE);
+
+  GThread* loader = g_thread_new("load-hold", load_width_thread, page);
+
+  bool saw_entered = false;
+  for (unsigned int i = 0; i < 10000 && !saw_entered; i++) {
+    saw_entered = g_file_test(entered, G_FILE_TEST_EXISTS);
+    if (!saw_entered) {
+      g_usleep(1000);
+    }
+  }
+  g_assert_true(saw_entered);
+  /* the page is mid-parse (state 1), not parsed: is_loaded is false */
+  g_assert_false(zathura_page_is_loaded(page));
+
+  g_assert_true(g_file_set_contents(go, "1", -1, NULL));
+  g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(loader)), ==, 100);
+  g_assert_true(zathura_page_is_loaded(page));
+
+  g_unsetenv("ZATHURA_TEST_STUB_PAGE_REENTER");
+  g_unsetenv("ZATHURA_TEST_STUB_PAGE_INIT_HOLD");
+  g_unlink(entered);
+  g_unlink(go);
+  g_assert_cmpint(zathura_document_free(document), ==, ZATHURA_ERROR_OK);
+  zathura_free_for_test(zathura);
+  g_unlink(path);
+  alarm(0);
 }
 
 /* document-level optional data: the index tree, information entries, and
@@ -549,10 +787,17 @@ int main(int argc, char* argv[]) {
   g_test_add_func("/plugin-boundary/page-label-failure", test_page_label_failure);
   g_test_add_func("/plugin-boundary/page-data-functions", test_page_data_functions);
   g_test_add_func("/plugin-boundary/page-init-failure", test_page_init_failure);
+  g_test_add_func("/plugin-boundary/page-init-failure-releases-data", test_page_init_failure_releases_data);
+  g_test_add_func("/plugin-boundary/page-getters-load-lazy-page", test_page_getters_load_lazy_page);
+  g_test_add_func("/plugin-boundary/page-calc-zero-size", test_page_calc_zero_size);
+  g_test_add_func("/plugin-boundary/page-concurrent-load", test_page_concurrent_load);
+  g_test_add_func("/plugin-boundary/page-reentrant-load", test_page_reentrant_load);
+  g_test_add_func("/plugin-boundary/page-loading-state", test_page_loading_state);
   g_test_add_func("/plugin-boundary/page-surface-functions", test_page_surface_functions);
   g_test_add_func("/plugin-boundary/page-render-recording", test_page_render_recording);
   g_test_add_func("/plugin-boundary/plugin-data-and-export", test_plugin_data_and_export);
   g_test_add_func("/plugin-boundary/document-password-retry", test_document_password_retry);
+  g_test_add_func("/plugin-boundary/document-password-owned", test_document_password_owned);
   g_test_add_func("/plugin-boundary/document-data-functions", test_document_data_functions);
   g_test_add_func("/plugin-boundary/document-zero-pages", test_document_zero_pages);
   g_test_add_func("/plugin-boundary/document-open-failure", test_document_open_failure);
