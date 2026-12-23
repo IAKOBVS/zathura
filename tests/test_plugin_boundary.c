@@ -140,6 +140,9 @@ static void test_page_label_failure(void) {
   g_assert_cmpint(error, ==, ZATHURA_ERROR_UNKNOWN);
   g_assert_false(zathura_page_is_loaded(page));
 
+  /* page_init succeeded, so the failed label lookup must release the plugin
+   * data instead of keeping it on a page that is not loaded */
+  g_assert_null(zathura_page_get_data(page));
   g_unsetenv("ZATHURA_TEST_STUB_PAGE_LABEL");
 
   error = ZATHURA_ERROR_OK;
