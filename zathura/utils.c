@@ -675,12 +675,25 @@ static int cmp_point(const void* va, const void* vb) {
   return a->x < b->x ? -1 : 1;
 }
 
+static inline uintptr_t double_to_uintptr(double f) {
+  /* the conversion is undefined for negative, NaN and out-of-range values */
+  if (!(f > 0.0)) {
+    return 0;
+  }
+
+  if (f >= (double)UINTPTR_MAX) {
+    return UINTPTR_MAX;
+  }
+
+  return (uintptr_t)f;
+}
+
 static inline uintptr_t ufloor(double f) {
-  return floor(f);
+  return double_to_uintptr(floor(f));
 }
 
 static inline uintptr_t uceil(double f) {
-  return ceil(f);
+  return double_to_uintptr(ceil(f));
 }
 
 static int cmp_uint(const void* vx, const void* vy) {
