@@ -31,6 +31,23 @@ typedef struct zathura_rectangle_s {
 
 #define g_autoptr(x) x*
 
+#ifdef CONCRETE_INSTANCE
+/* concrete instance: a bounded static heap keeps CBMC from doing symbolic
+ * pointer analysis on a handful of constant-size allocations */
+static unsigned char harness_heap[1024];
+static size_t harness_heap_used;
+
+static void harness_free(void* p) {
+  (void)p;
+}
+
+static void* harness_malloc(size_t n) {
+  void* p = &harness_heap[harness_heap_used];
+  __CPROVER_assume(harness_heap_used + n <= sizeof(harness_heap));
+  harness_heap_used += n;
+  return p;
+}
+#else
 static void harness_free(void* p) {
   free(p);
 }
@@ -40,6 +57,7 @@ static void* harness_malloc(size_t n) {
   __CPROVER_assume(p != NULL);
   return p;
 }
+#endif
 
 #define g_try_malloc(n) harness_malloc(n)
 #define g_free(p) free(p)
@@ -253,6 +271,42 @@ static void cut_rectangle(const zathura_rectangle_t* rect, girara_list_t* points
 
 uintptr_t nondet_uintptr(void);
 
+#ifdef CONCRETE_INSTANCE
+/* Concrete instance (the reduction suggested in proofs/README.md): a 2x2
+ * rectangle cut by the single interior point (1,1). Every cell must be
+ * exactly one of the four unit squares - this checks the partition, not only
+ * the area sum. */
+static bool contains_cell(girara_list_t* l, zathura_rectangle_t want) {
+  return girara_list_find(l, cmp_rectangle, &want) != NULL;
+}
+
+int main(void) {
+  zathura_rectangle_t rect = {0, 0, 2, 2};
+  gx1 = 0;
+  gy1 = 0;
+  gx2 = 2;
+  gy2 = 2;
+
+  girara_list_t* points = list_new(cmp_point, NULL);
+  zathura_point_t* p    = harness_malloc(sizeof(*p));
+  p->x                  = 1;
+  p->y                  = 1;
+  girara_list_append(points, p);
+
+  g_area             = 0;
+  girara_list_t* out = girara_list_new_with_free(harness_free);
+  cut_rectangle(&rect, points, out);
+
+  __CPROVER_assert(g_area == 4, "total area preserved");
+  __CPROVER_assert(out->size == 4, "exactly four cells");
+  __CPROVER_assert(contains_cell(out, (zathura_rectangle_t){0, 0, 1, 1}), "cell (0,0)-(1,1)");
+  __CPROVER_assert(contains_cell(out, (zathura_rectangle_t){0, 1, 1, 2}), "cell (0,1)-(1,2)");
+  __CPROVER_assert(contains_cell(out, (zathura_rectangle_t){1, 0, 2, 1}), "cell (1,0)-(2,1)");
+  __CPROVER_assert(contains_cell(out, (zathura_rectangle_t){1, 1, 2, 2}), "cell (1,1)-(2,2)");
+
+  return 0;
+}
+#else
 int main(void) {
   zathura_rectangle_t rect;
   gx1 = nondet_uintptr();
@@ -286,3 +340,4 @@ int main(void) {
 
   return 0;
 }
+#endif /* CONCRETE_INSTANCE */
