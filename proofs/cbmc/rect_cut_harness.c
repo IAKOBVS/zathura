@@ -17,6 +17,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include "cprover_stubs.h"
+
 typedef struct zathura_point_s {
   uintptr_t x;
   uintptr_t y;

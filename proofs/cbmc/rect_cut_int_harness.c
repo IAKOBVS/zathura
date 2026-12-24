@@ -19,6 +19,8 @@
 #include <assert.h>
 #include <stddef.h>
 
+#include "cprover_stubs.h"
+
 #define W 6    /* coordinates in 0..W */
 #define MAXP 4 /* at most MAXP grid points */
 #define MAXL ((W + 1) * (W + 1))
